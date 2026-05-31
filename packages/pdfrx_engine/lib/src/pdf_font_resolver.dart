@@ -198,6 +198,25 @@ class PdfFontManager {
     return platform_fonts.createPlatformFontManager(resolvers: resolvers);
   }
 
+  /// Creates a font manager that resolves common missing PDF font names from
+  /// bundled application assets.
+  ///
+  /// This is intended for Flutter Web, Android, and iOS where PDFium cannot
+  /// reliably use desktop system fonts. The default asset paths are placeholders
+  /// such as `assets/fonts/Arial.ttf`; applications should declare and provide
+  /// those assets, or pass a custom [fontAssets] map.
+  factory PdfFontManager.standardFallback({
+    Map<String, PdfFontAsset> fontAssets = PdfAssetFontResolver.defaultFontAssets,
+    List<PdfFontResolver> resolvers = const [],
+  }) {
+    return platform_fonts.createPlatformFontManager(
+      resolvers: [
+        PdfAssetFontResolver(fontAssets: fontAssets),
+        ...resolvers,
+      ],
+    );
+  }
+
   final PdfFontResolver _resolver;
   final _registeredFaces = <String>{};
   Future<void>? _prepareFuture;
@@ -350,6 +369,114 @@ class PdfFontManager {
     } on UnimplementedError {
       return null;
     }
+  }
+}
+
+/// A font file stored in application assets.
+class PdfFontAsset {
+  const PdfFontAsset(this.assetName, {this.resolvedFace, this.expectedLength, this.expectedSha256});
+
+  /// Asset name passed to [Pdfrx.loadAsset].
+  final String assetName;
+
+  /// Human-readable face name of the resolved font.
+  final String? resolvedFace;
+
+  /// Expected byte length of the font data, if known.
+  final int? expectedLength;
+
+  /// Expected SHA-256 hex digest of the font data, if known.
+  final String? expectedSha256;
+}
+
+/// Resolves missing PDF fonts to bundled application font assets.
+class PdfAssetFontResolver implements PdfFontResolver {
+  const PdfAssetFontResolver({this.fontAssets = defaultFontAssets});
+
+  /// Placeholder asset mappings for common PDF base fonts and Windows face names.
+  ///
+  /// Applications must provide these asset files or pass a custom map. Keys are
+  /// normalized, so punctuation and case are ignored.
+  static const defaultFontAssets = <String, PdfFontAsset>{
+    'arial': PdfFontAsset('assets/fonts/Arial.ttf', resolvedFace: 'Arial'),
+    'arialmt': PdfFontAsset('assets/fonts/Arial.ttf', resolvedFace: 'Arial'),
+    'arialbold': PdfFontAsset('assets/fonts/Arial-Bold.ttf', resolvedFace: 'Arial Bold'),
+    'arialboldmt': PdfFontAsset('assets/fonts/Arial-Bold.ttf', resolvedFace: 'Arial Bold'),
+    'arialitalic': PdfFontAsset('assets/fonts/Arial-Italic.ttf', resolvedFace: 'Arial Italic'),
+    'arialitalicmt': PdfFontAsset('assets/fonts/Arial-Italic.ttf', resolvedFace: 'Arial Italic'),
+    'arialbolditalic': PdfFontAsset('assets/fonts/Arial-BoldItalic.ttf', resolvedFace: 'Arial Bold Italic'),
+    'arialbolditalicmt': PdfFontAsset('assets/fonts/Arial-BoldItalic.ttf', resolvedFace: 'Arial Bold Italic'),
+    'helvetica': PdfFontAsset('assets/fonts/Arial.ttf', resolvedFace: 'Arial'),
+    'helveticabold': PdfFontAsset('assets/fonts/Arial-Bold.ttf', resolvedFace: 'Arial Bold'),
+    'helveticaoblique': PdfFontAsset('assets/fonts/Arial-Italic.ttf', resolvedFace: 'Arial Italic'),
+    'helveticaboldoblique': PdfFontAsset('assets/fonts/Arial-BoldItalic.ttf', resolvedFace: 'Arial Bold Italic'),
+    'vnarialnarrow': PdfFontAsset('assets/fonts/VnArialNarrow.ttf', resolvedFace: 'VnArialNarrow'),
+    'times': PdfFontAsset('assets/fonts/TimesNewRoman.ttf', resolvedFace: 'Times New Roman'),
+    'timesnewroman': PdfFontAsset('assets/fonts/TimesNewRoman.ttf', resolvedFace: 'Times New Roman'),
+    'timesnewromanpsmt': PdfFontAsset('assets/fonts/TimesNewRoman.ttf', resolvedFace: 'Times New Roman'),
+    'courier': PdfFontAsset('assets/fonts/CourierNew.ttf', resolvedFace: 'Courier New'),
+    'couriernew': PdfFontAsset('assets/fonts/CourierNew.ttf', resolvedFace: 'Courier New'),
+  };
+
+  final Map<String, PdfFontAsset> fontAssets;
+
+  @override
+  PdfFontResolution? resolve(PdfFontQuery query, PdfFontResolveContext context) {
+    final normalizedFace = _normalizeFaceName(query.face);
+    final asset = fontAssets[normalizedFace] ?? _styleFallback(normalizedFace, query);
+    if (asset == null) {
+      return null;
+    }
+    return PdfFontResolution(
+      targetFace: query.face,
+      resolvedFace: asset.resolvedFace,
+      source: Uri.parse('asset:${asset.assetName}'),
+      expectedLength: asset.expectedLength,
+      expectedSha256: asset.expectedSha256,
+      loadData: ({onProgress}) async {
+        final loadAsset = Pdfrx.loadAsset;
+        if (loadAsset == null) {
+          throw StateError('Pdfrx.loadAsset is not configured. Call pdfrxFlutterInitialize or set Pdfrx.loadAsset.');
+        }
+        final data = await loadAsset(asset.assetName);
+        onProgress?.call(loaded: data.length, total: data.length);
+        return data;
+      },
+    );
+  }
+
+  PdfFontAsset? _styleFallback(String normalizedFace, PdfFontQuery query) {
+    if (normalizedFace.contains('arial') || normalizedFace.contains('helvetica') || normalizedFace.contains('sans')) {
+      return fontAssets[_styleKey('arial', query, normalizedFace)] ?? fontAssets['arialmt'] ?? fontAssets['arial'];
+    }
+    if (normalizedFace.contains('times') || normalizedFace.contains('serif')) {
+      return fontAssets['timesnewroman'] ?? fontAssets['times'];
+    }
+    if (normalizedFace.contains('courier') || normalizedFace.contains('mono')) {
+      return fontAssets['couriernew'] ?? fontAssets['courier'];
+    }
+    return null;
+  }
+
+  static String _styleKey(String family, PdfFontQuery query, String normalizedFace) {
+    final isBold = query.weight >= 600 || normalizedFace.contains('bold');
+    final isItalic =
+        query.isItalic ||
+        normalizedFace.contains('italic') ||
+        normalizedFace.contains('oblique') ||
+        normalizedFace.contains('inclined');
+    return switch ((isBold, isItalic)) {
+      (true, true) => '${family}bolditalicmt',
+      (true, false) => '${family}boldmt',
+      (false, true) => '${family}italicmt',
+      (false, false) => '${family}mt',
+    };
+  }
+
+  static String _normalizeFaceName(String face) {
+    final subsetSeparator = face.indexOf('+');
+    final baseName = subsetSeparator >= 0 ? face.substring(subsetSeparator + 1) : face;
+    return baseName.replaceAll(RegExp('[^A-Za-z0-9]+'), '').toLowerCase();
   }
 }
 

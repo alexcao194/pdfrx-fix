@@ -221,6 +221,9 @@ class PdfViewer extends StatefulWidget {
   final PdfViewerController? controller;
 
   /// Font manager to handle font loading/substitution for missing fonts.
+  ///
+  /// If null, the viewer uses [PdfFontManager.standardFallback] with placeholder asset paths such as
+  /// `assets/fonts/Arial.ttf`. Applications can provide those assets or pass a custom font manager.
   final PdfFontManager? fontManager;
 
   /// Parameters to customize the display of the PDF document.
@@ -253,6 +256,7 @@ class _PdfViewerState extends State<PdfViewer>
   StreamSubscription<PdfDocumentEvent>? _documentSubscription;
   PdfFontManagerAssociation? _fontManagerAssociation;
   PdfFontManager? _associatedFontManager;
+  late final PdfFontManager _standardFallbackFontManager = PdfFontManager.standardFallback();
   final _interactiveViewerKey = GlobalKey<iv.InteractiveViewerState>();
 
   List<double> _zoomStops = const [1.0];
@@ -261,6 +265,8 @@ class _PdfViewerState extends State<PdfViewer>
   final _magnifierImageCache = _PdfPageImageCache();
 
   late final _canvasLinkPainter = _CanvasLinkPainter(this);
+
+  PdfFontManager get _effectiveFontManager => widget.fontManager ?? _standardFallbackFontManager;
 
   // Changes to the stream rebuilds the viewer
   final _updateStream = BehaviorSubject<Matrix4>();
@@ -384,7 +390,7 @@ class _PdfViewerState extends State<PdfViewer>
       oldWidget?.documentRef.resolveListenable().removeListener(_onDocumentChanged);
       final documentRef = widget.documentRef;
       await pdfrxFlutterInitialize();
-      await widget.fontManager?.prepare();
+      await _effectiveFontManager.prepare();
       if (!mounted || !identical(documentRef, widget.documentRef)) {
         return;
       }
@@ -506,15 +512,15 @@ class _PdfViewerState extends State<PdfViewer>
   void _onMatrixChanged() => _invalidate();
 
   void _updateFontManagerAssociation() {
-    final fontManager = widget.fontManager;
+    final fontManager = _effectiveFontManager;
     if (identical(_associatedFontManager, fontManager)) {
       return;
     }
     _clearFontManagerAssociation();
-    if (fontManager != null && _controller != null) {
+    if (_controller != null) {
       unawaited(
         fontManager.prepare().then((_) {
-          if (!mounted || !identical(widget.fontManager, fontManager) || _controller == null || _document == null) {
+          if (!mounted || !identical(_effectiveFontManager, fontManager) || _controller == null || _document == null) {
             return;
           }
           _clearFontManagerAssociation();

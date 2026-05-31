@@ -47,7 +47,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
   final outline = ValueNotifier<List<PdfOutlineNode>?>(null);
   final textSearcher = ValueNotifier<PdfTextSearcher?>(null);
   final _markers = <int, List<Marker>>{};
-  final _fontManager = PdfFontManager.platform(resolvers: [CompositeGoogleFontsResolver()]);
+  final _fontManager = PdfFontManager.standardFallback(resolvers: [CompositeGoogleFontsResolver()]);
   List<PdfPageTextRange>? textSelections;
 
   // ignore: unused_field
@@ -714,11 +714,19 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
   }
 
   Future<void> openInitialFile({bool useProgressiveLoading = true}) async {
-    if (widget.fileOrUri != null) {
-      final fileOrUri = widget.fileOrUri!;
+    final initialFileOrUri = widget.fileOrUri ?? Uri.base.queryParameters['file'];
+    if (initialFileOrUri != null) {
+      final fileOrUri = initialFileOrUri;
       if (fileOrUri.startsWith('https://') || fileOrUri.startsWith('http://')) {
         documentRef.value = PdfDocumentRefUri(
           Uri.parse(fileOrUri),
+          passwordProvider: () => passwordDialog(context),
+          useProgressiveLoading: useProgressiveLoading,
+        );
+        return;
+      } else if (fileOrUri.startsWith('assets/')) {
+        documentRef.value = PdfDocumentRefAsset(
+          fileOrUri,
           passwordProvider: () => passwordDialog(context),
           useProgressiveLoading: useProgressiveLoading,
         );
